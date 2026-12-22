@@ -1,0 +1,5 @@
+{
+  "title": "On-call handover checklist",
+  "source": "internal://oncall-handover",
+  "content": "At handover, list open incidents, pending rollbacks, and any alerts that were silenced. Confirm the next on-call engineer has access to the dashboards and the paging tool."
+}

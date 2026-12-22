@@ -13,6 +13,8 @@ from app.models.schemas import (
     DocumentDetail,
     DocumentIngestRequest,
     DocumentSummary,
+    IngestionLogEntry,
+    IngestionStatus,
     SearchHit,
     SearchRequest,
 )
@@ -155,6 +157,22 @@ def delete_document(document_id: UUID, db: Session = Depends(get_db)) -> Respons
         db.rollback()
         raise HTTPException(status_code=500, detail="Could not delete the document.") from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/ingestion-logs", response_model=list[IngestionLogEntry], tags=["ingestion"])
+def list_ingestion_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    status_filter: IngestionStatus | None = Query(default=None, alias="status"),
+    db: Session = Depends(get_db),
+) -> list[IngestionLogEntry]:
+    """List requests handled by the n8n ingestion workflow, newest first."""
+    from app.models.db_models import IngestionLog
+
+    statement = select(IngestionLog).order_by(IngestionLog.created_at.desc(), IngestionLog.id.desc())
+    if status_filter is not None:
+        statement = statement.where(IngestionLog.status == status_filter)
+    rows = db.scalars(statement.limit(limit)).all()
+    return [IngestionLogEntry.model_validate(row) for row in rows]
 
 
 @router.post("/search", response_model=list[SearchHit], tags=["retrieval"])

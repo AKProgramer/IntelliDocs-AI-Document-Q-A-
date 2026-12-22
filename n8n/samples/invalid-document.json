@@ -1,0 +1,5 @@
+{
+  "title": "   ",
+  "content": "This payload has a blank title and an unexpected field, so the workflow rejects it.",
+  "author": "someone"
+}

@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -69,3 +70,24 @@ class AskResponse(BaseModel):
     answer: str
     citations: list[SearchHit]
     retrieved_count: int
+
+
+IngestionStatus = Literal["ingested", "rejected", "api_error"]
+
+
+class IngestionLogEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    execution_id: str | None
+    status: IngestionStatus
+    mode: Literal["file", "json"]
+    filename: str | None
+    title: str | None
+    source: str | None
+    content_chars: int | None
+    document_id: UUID | None
+    chunk_count: int | None
+    api_status: int | None
+    errors: list[dict[str, Any]]
+    created_at: datetime

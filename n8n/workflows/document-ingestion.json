@@ -1,0 +1,358 @@
+{
+  "name": "RAG document ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rag-ingest",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0001",
+      "name": "Receive document",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "6a3c1f0e-8f5b-4d0e-9a8e-2b6c3d4e0001"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Normalize the webhook request into one item, whether it arrived as a JSON body\n// or as a multipart upload with a `file` field (plus optional title/source fields).\nconst request = $input.item.json;\nconst binary = $input.item.binary || {};\nconst rawBody = request.body;\nconst bodyIsObject = rawBody !== null && typeof rawBody === 'object' && !Array.isArray(rawBody);\nconst upload = binary.file || null;\n\nlet file = null;\nif (upload) {\n  const name = upload.fileName || 'upload';\n  const dot = name.lastIndexOf('.');\n  const extension = (upload.fileExtension || (dot > 0 ? name.slice(dot + 1) : '')).toLowerCase();\n  file = { name, extension, mime_type: upload.mimeType || null };\n}\n\nreturn {\n  json: {\n    execution_id: String($execution.id),\n    received_at: new Date().toISOString(),\n    mode: upload ? 'file' : 'json',\n    body_is_object: bodyIsObject,\n    body: bodyIsObject ? rawBody : {},\n    file,\n  },\n  binary,\n};\n"
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0002",
+      "name": "Normalize request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c0a1d7e4-0001-4a5b-8c9d-000000000001",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "file",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0003",
+      "name": "Is file upload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "binaryPropertyName": "file",
+        "destinationKey": "extracted_text",
+        "options": {}
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0004",
+      "name": "Extract text from file",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Validate the request with the same rules as the API's DocumentIngestRequest\n// (app/models/schemas.py), so bad input is rejected and logged before it costs\n// an embedding call. tests/test_n8n_workflow.py keeps LIMITS in sync.\nconst LIMITS = { title: 240, source: 512, content: 200000 };\nconst ALLOWED_EXTENSIONS = ['txt', 'md', 'markdown', 'csv', 'log'];\n\nconst request = $('Normalize request').item.json;\nconst body = request.body;\nconst isFile = request.mode === 'file';\nconst errors = [];\nconst fail = (field, message) => errors.push({ field, message });\n\nif (!isFile && !request.body_is_object) {\n  fail('body', 'Request body must be a JSON object.');\n}\n\nconst allowedFields = isFile ? ['title', 'source'] : ['title', 'source', 'content'];\nfor (const key of Object.keys(body)) {\n  if (!allowedFields.includes(key)) fail(key, 'Unexpected field.');\n}\n\nlet fileUsable = true;\nif (isFile && !ALLOWED_EXTENSIONS.includes(request.file.extension)) {\n  fileUsable = false;\n  fail(\n    'file',\n    'Unsupported file type \".' + request.file.extension + '\". Allowed: ' + ALLOWED_EXTENSIONS.join(', ') + '.',\n  );\n}\n\n// Returns the trimmed string, or undefined after recording an error.\nfunction readText(field, value, max) {\n  if (value === undefined || value === null) {\n    fail(field, 'Field is required.');\n    return undefined;\n  }\n  if (typeof value !== 'string') {\n    fail(field, 'Must be a string.');\n    return undefined;\n  }\n  const trimmed = value.trim();\n  if (!trimmed) {\n    fail(field, 'Must contain non-whitespace characters.');\n    return undefined;\n  }\n  const length = Array.from(trimmed).length; // count code points, like Python\n  if (length > max) {\n    fail(field, 'Must be at most ' + max + ' characters (got ' + length + ').');\n    return undefined;\n  }\n  return trimmed;\n}\n\nconst rawContent = isFile ? $json.extracted_text : body.content;\nconst defaultTitle = isFile ? request.file.name.replace(/\\.[^.]+$/, '') : undefined;\nconst defaultSource = isFile ? 'upload://' + request.file.name : 'manual-upload';\n\nconst title = readText('title', body.title ?? defaultTitle, LIMITS.title);\nconst source = readText('source', body.source ?? defaultSource, LIMITS.source);\nconst content = fileUsable ? readText(isFile ? 'file' : 'content', rawContent, LIMITS.content) : undefined;\n\nconst valid = errors.length === 0;\nconst clip = (value, max) => (typeof value === 'string' ? value.slice(0, max) : null);\n\nreturn {\n  json: {\n    valid,\n    errors,\n    payload: valid ? { title, source, content } : null,\n    // Columns shared by every ingestion_log row, clipped to the column sizes.\n    log: {\n      execution_id: request.execution_id,\n      mode: request.mode,\n      filename: isFile ? clip(request.file.name, 255) : null,\n      title: clip(title ?? body.title, LIMITS.title),\n      source: clip(source ?? body.source, LIMITS.source),\n      content_chars: typeof rawContent === 'string' ? Array.from(rawContent).length : null,\n    },\n  },\n};\n"
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0005",
+      "name": "Validate payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c0a1d7e4-0002-4a5b-8c9d-000000000002",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0006",
+      "name": "Payload valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/documents",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0007",
+      "name": "POST /documents to RAG API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Shape the RAG API's answer (or a network failure) into an ingestion_log row.\nconst validated = $('Validate payload').item.json;\nconst response = $json;\nconst apiStatus = typeof response.statusCode === 'number' ? response.statusCode : null;\nconst body = response.body && typeof response.body === 'object' ? response.body : {};\nconst ingested = apiStatus === 201 && typeof body.id === 'string';\n\nlet errors = [];\nif (!ingested) {\n  const detail = body.detail ?? response.error?.message ?? response.error ?? 'The RAG API did not return a response.';\n  errors = [{ field: 'api', message: typeof detail === 'string' ? detail : JSON.stringify(detail) }];\n}\n\nreturn {\n  json: {\n    ...validated.log,\n    status: ingested ? 'ingested' : 'api_error',\n    document_id: ingested ? body.id : null,\n    chunk_count: ingested ? body.chunk_count : null,\n    api_status: apiStatus,\n    errors,\n  },\n};\n"
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0008",
+      "name": "Record API result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Shape a request that failed validation into an ingestion_log row.\nreturn {\n  json: {\n    ...$json.log,\n    status: 'rejected',\n    document_id: null,\n    chunk_count: null,\n    api_status: null,\n    errors: $json.errors,\n  },\n};\n"
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0009",
+      "name": "Record rejection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ingestion_log (execution_id, status, mode, filename, title, source, content_chars, document_id, chunk_count, api_status, errors)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid, $9, $10, $11::jsonb)\nRETURNING id, status, document_id, chunk_count, api_status, errors, created_at;",
+        "options": {
+          "queryReplacement": "={{ [$json.execution_id, $json.status, $json.mode, $json.filename, $json.title, $json.source, $json.content_chars, $json.document_id, $json.chunk_count, $json.api_status, JSON.stringify($json.errors)] }}"
+        }
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0010",
+      "name": "Log to PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ragPostgresCred1",
+          "name": "RAG Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ingestion_log_id: $json.id, status: $json.status, document_id: $json.document_id, chunk_count: $json.chunk_count, errors: $json.errors }) }}",
+        "options": {
+          "responseCode": "={{ { ingested: 201, rejected: 422, api_error: 502 }[$json.status] }}"
+        }
+      },
+      "id": "0b7f3a52-1c1e-4c39-9a51-6f0f6f2d0011",
+      "name": "Reply to caller",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Receive document": {
+      "main": [
+        [
+          {
+            "node": "Normalize request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize request": {
+      "main": [
+        [
+          {
+            "node": "Is file upload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is file upload?": {
+      "main": [
+        [
+          {
+            "node": "Extract text from file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Validate payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract text from file": {
+      "main": [
+        [
+          {
+            "node": "Validate payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate payload": {
+      "main": [
+        [
+          {
+            "node": "Payload valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload valid?": {
+      "main": [
+        [
+          {
+            "node": "POST /documents to RAG API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record rejection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /documents to RAG API": {
+      "main": [
+        [
+          {
+            "node": "Record API result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record API result": {
+      "main": [
+        [
+          {
+            "node": "Log to PostgreSQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record rejection": {
+      "main": [
+        [
+          {
+            "node": "Log to PostgreSQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to PostgreSQL": {
+      "main": [
+        [
+          {
+            "node": "Reply to caller",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "tags": []
+}

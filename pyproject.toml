@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rag-knowledge-base-assistant"
 version = "0.1.0"
-description = "RAG knowledge-base assistant with PostgreSQL, pgvector, hybrid search, and grounded citations."
+description = "RAG knowledge-base assistant: FastAPI + OpenAI + pgvector document Q&A, with an n8n ingestion workflow that validates input and logs to PostgreSQL."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
